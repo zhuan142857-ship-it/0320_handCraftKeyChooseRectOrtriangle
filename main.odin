@@ -1,12 +1,12 @@
 package a
 
 import "core:fmt"
+import "core:mem"
 import "core:slice"
 import win "core:sys/windows"
 import "vendor:directx/d3d11"
 import "vendor:directx/d3d_compiler"
 import "vendor:directx/dxgi"
-
 
 wnd_proc :: proc "stdcall" (
 	hWnd: win.HWND,
@@ -16,8 +16,25 @@ wnd_proc :: proc "stdcall" (
 ) -> (
 	result: win.LRESULT,
 ) {
-	result = 0
 	context = context
+
+	track: mem.Tracking_Allocator
+	mem.tracking_allocator_init(&track, context.allocator)
+	context.allocator = mem.tracking_allocator(&track)
+
+
+	defer {
+		if len(track.allocation_map) > 0 {
+			fmt.eprintf("=== %v allocations not freed: ===\n", len(track.allocation_map))
+			for _, entry in track.allocation_map {
+				fmt.eprintf("- %v bytes @ %v\n", entry.size, entry.location)
+			}
+		}
+		mem.tracking_allocator_destroy(&track)
+	}
+
+
+	result = 0
 
 	switch uMsg {
 	case win.WM_KEYDOWN:
@@ -36,8 +53,8 @@ wnd_proc :: proc "stdcall" (
 			x = cast(f32)win.GET_X_LPARAM(lParam),
 			y = cast(f32)win.GET_Y_LPARAM(lParam),
 		}
-		fmt.println(shape)
 
+		createShape(winXY)
 		//不熟悉的api
 		data_size := u32(len(vertex_data) * size_of(f32))
 		box := d3d11.BOX{0, 0, 0, data_size, 1, 1}
@@ -56,8 +73,13 @@ wnd_proc :: proc "stdcall" (
 
 
 main :: proc() {
+
+
 	win.SetProcessDPIAware()
 	hInstance := win.HINSTANCE(win.GetModuleHandleW(nil))
+
+	vertex_data = make([dynamic]f32, 0, 10000)
+	defer delete(vertex_data)
 
 	// Open a window
 	hWnd: win.HWND
@@ -97,7 +119,6 @@ main :: proc() {
 
 	// Create D3D11 Device and Context
 	device: ^d3d11.IDevice
-	device_context: ^d3d11.IDeviceContext
 	{
 		feature_levels := []d3d11.FEATURE_LEVEL{d3d11.FEATURE_LEVEL._11_0}
 		creation_flags := d3d11.CREATE_DEVICE_FLAGS{.BGRA_SUPPORT}
@@ -338,44 +359,22 @@ main :: proc() {
 
 
 	// Create vertex buffer
-	vertex_buffer: ^d3d11.IBuffer
-	vertex_count: u32
 	vertex_stride: u32
 	vertex_offset: u32
 	{
-		vertex_data := []f32 {
-			//      x,    y,        r, g, b, a
-			0,
-			0.5,
-			0,
-			1,
-			0,
-			1,
-			0.5,
-			-0.5,
-			1,
-			0,
-			0,
-			1,
-			-0.5,
-			-0.5,
-			0,
-			0,
-			1,
-			1,
-		}
+
 		vertex_stride = size_of(f32) * 6
 		vertex_count = u32(len(vertex_data) / 6)
 		vertex_offset = 0
 
 		vertex_buffer_desc := d3d11.BUFFER_DESC {
-			ByteWidth = u32(slice.size(vertex_data)),
-			Usage     = .IMMUTABLE,
+			ByteWidth = u32(size_of(f32) * 10000),
+			Usage     = .DEFAULT,
 			BindFlags = {.VERTEX_BUFFER},
 		}
 
 		vertex_subresource_data := d3d11.SUBRESOURCE_DATA {
-			pSysMem = raw_data(vertex_data),
+			pSysMem = raw_data(vertex_data[:]),
 		}
 
 		res := device->CreateBuffer(
